@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Петровск-Забайкальский: покатушки</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#8bc34a;
+               font-family:sans-serif; touch-action:none; user-select:none; }
+  canvas { display:block; }
+  #hud { position:fixed; top:10px; left:10px; color:#fff; background:rgba(0,0,0,.55);
+         padding:8px 12px; border-radius:10px; font-size:16px; }
+  #loading { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+             color:#fff; background:rgba(0,0,0,.6); font-size:20px; text-align:center; padding:20px; }
+  #controls { position:fixed; bottom:20px; left:0; right:0; display:flex;
+              justify-content:space-between; padding:0 20px; pointer-events:none; }
+  .group { display:flex; gap:14px; pointer-events:none; }
+  .btn { width:78px; height:78px; border-radius:50%; background:rgba(255,255,255,.35);
+         border:2px solid #fff; color:#fff; font-size:30px; display:flex;
+         align-items:center; justify-content:center; pointer-events:auto; }
+  .btn:active { background:rgba(255,255,255,.7); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">Скорость: <span id="speed">0</span> км/ч</div>
+<div id="loading">Загружаем улицы Петровска-Забайкальского…</div>
+<div id="controls">
+  <div class="group">
+    <div class="btn" data-k="left">◀</div>
+    <div class="btn" data-k="right">▶</div>
+  </div>
+  <div class="group">
+    <div class="btn" data-k="brake">■</div>
+    <div class="btn" data-k="gas">▲</div>
+  </div>
+</div>
+<script>
+const CENTER_LAT = 51.2833, CENTER_LON = 108.8500;
+const BBOX = [51.268, 108.82, 51.298, 108.89];
+const ZOOM = 3;
+const K_LAT = 110540, K_LON = 111320 * Math.cos(CENTER_LAT * Math.PI / 180);
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const speedEl = document.getElementById('speed');
+const loadingEl = document.getElementById('loading');
+
+function resize() { canvas.width = innerWidth; canvas.height = innerHeight; }
+addEventListener('resize', resize);
+resize();
+
+function proj(lat, lon) {
+  return [(lon - CENTER_LON) * K_LON, -(lat - CENTER_LAT) * K_LAT];
+}
+
+const WIDTH = { motorway:14, trunk:12, primary:12, secondary:10, tertiary:9,
+                residential:7, unclassified:6, living_street:6, service:4 };
+
+let roads = [];
+async function loadRoads() {
+  const types = Object.keys(WIDTH).join('|');
+  const query = `[out:json][timeout:25];way["highway"~"^(${types})$"](${BBOX.join(',')});out geom;`;
+  const res = await fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    body: 'data=' + encodeURIComponent(query)
+  });
+  if (!res.ok) throw new Error(`Overpass API returned ${res.status}`);
+  const data = await res.json();
+  roads = data.elements
+    .filter(e => e.geometry)
+    .map(e => ({
+      w: WIDTH[e.tags.highway] || 5,
+      pts: e.geometry.map(g => proj(g.lat, g.lon))
+    }));
+}
+
+const car = { x: 0, y: 0, a: 0, v: 0 };
+const input = { gas:false, brake:false, left:false, right:false };
+
+function update(dt) {
+  if (input.gas) car.v += 14 * dt;
+  if (input.brake) car.v -= (car.v > 0 ? 22 : 10) * dt;
+  car.v *= (1 - 0.35 * dt);
+  car.v = Math.max(-8, Math.min(28, car.v));
+
+  const steer = (input.left ? -1 : 0) + (input.right ? 1 : 0);
+  const turnFactor = Math.min(Math.abs(car.v) / 8, 1);
+  car.a += steer * 2.2 * turnFactor * Math.sign(car.v || 1) * dt;
+
+  car.x += Math.sin(car.a) * car.v * dt;
+  car.y -= Math.cos(car.a) * car.v * dt;
+
+  speedEl.textContent = Math.round(Math.abs(car.v) * 3.6);
+}
+
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#8bc34a';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(ZOOM, ZOOM);
+  ctx.translate(-car.x, -car.y);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#4a4a4a';
+  for (const r of roads) {
+    if (r.pts.length < 2) continue;
+    ctx.lineWidth = r.w;
+    ctx.beginPath();
+    ctx.moveTo(r.pts[0][0], r.pts[0][1]);
+    for (let i = 1; i < r.pts.length; i++) ctx.lineTo(r.pts[i][0], r.pts[i][1]);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(car.a);
+  ctx.fillStyle = 'rgba(0,0,0,.25)';
+  ctx.fillRect(-16, -8, 36, 20);
+  ctx.fillStyle = '#e53935';
+  ctx.beginPath();
+  ctx.roundRect(-18, -10, 36, 20, 5);
+  ctx.fill();
+  ctx.fillStyle = '#90caf9';
+  ctx.fillRect(2, -7, 9, 14);
+  ctx.fillStyle = '#222';
+  ctx.fillRect(-18, -12, 6, 4); ctx.fillRect(-18, 8, 6, 4);
+  ctx.fillRect(12, -12, 6, 4); ctx.fillRect(12, 8, 6, 4);
+  ctx.restore();
+}
+
+const keyMap = { ArrowUp:'gas', KeyW:'gas', ArrowDown:'brake', KeyS:'brake',
+                 ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right' };
+addEventListener('keydown', e => { if (keyMap[e.code]) input[keyMap[e.code]] = true; });
+addEventListener('keyup', e => { if (keyMap[e.code]) input[keyMap[e.code]] = false; });
+
+ document.querySelectorAll('.btn').forEach(btn => {
+  const k = btn.dataset.k;
+  const on = e => { e.preventDefault(); input[k] = true; };
+  const off = e => { e.preventDefault(); input[k] = false; };
+  btn.addEventListener('pointerdown', on);
+  btn.addEventListener('pointerup', off);
+  btn.addEventListener('pointerleave', off);
+  btn.addEventListener('pointercancel', off);
+});
+
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.033, (t - last) / 1000);
+  last = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+loadRoads()
+  .then(() => { loadingEl.style.display = 'none'; requestAnimationFrame(frame); })
+  .catch(() => {
+    loadingEl.textContent = 'Не удалось загрузить карту. Проверьте интернет и обновите страницу.';
+  });
+</script>
+</body>
+</html>
